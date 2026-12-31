@@ -5,6 +5,7 @@ set -euo pipefail
 repo=tsdaemon/t3code
 powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 desktop_info() {
+  # shellcheck disable=SC2016 # PowerShell expands these variables.
   "$powershell" -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     $env:LOCALAPPDATA
@@ -28,9 +29,10 @@ flock -n 9 || { echo "Another update is in progress." >&2; exit 1; }
 write_launcher() {
   local installer distro account
   installer=$(realpath "${BASH_SOURCE[0]}")
-  distro=$(wslpath -w "$installer" | cut -d'\' -f4)
+  distro=$(wslpath -w "$installer" | cut -d"\\" -f4)
   account=$(id -un)
-  # Embed only simple, quoted arguments in the generated Windows batch file.
+  # wsl.exe treats quotes around --distribution and --user as literal characters.
+  # Accept only simple names for those two arguments and quote the script path.
   if [[ ! $distro =~ ^[a-zA-Z0-9._-]+$ || ! $account =~ ^[a-zA-Z0-9._-]+$ ||
         ! $installer =~ ^/[a-zA-Z0-9/._\ -]+$ ]]; then
     echo "Cannot generate a launcher for this checkout. Run the installer manually." >&2
@@ -38,7 +40,7 @@ write_launcher() {
   fi
   {
     printf '%s\r\n' '@echo off' 'setlocal'
-    printf '"%%SystemRoot%%\System32\wsl.exe" --distribution "%s" --user "%s" --exec bash "%s"\r\n' \
+    printf '"%%SystemRoot%%\System32\wsl.exe" --distribution %s --user %s --exec bash "%s"\r\n' \
       "$distro" "$account" "$installer"
     printf '%s\r\n' 'if /I "%~1"=="--update-only" exit /b %ERRORLEVEL%' \
       'if errorlevel 1 (' '  echo Update failed. You can still use the official shortcut.' \
