@@ -114,7 +114,7 @@ export async function openUrlInPreview<E>(input: {
   });
 }
 
-export async function openFileInPreview<AssetError, PreviewError>(input: {
+type FileAssetUrlInput<AssetError> = {
   readonly threadRef: ScopedThreadRef;
   readonly filePath: string;
   readonly workspaceRoot: string | undefined;
@@ -123,8 +123,13 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
     readonly environmentId: EnvironmentId;
     readonly input: { readonly resource: AssetResource };
   }) => Promise<AtomCommandResult<AssetCreateUrlResult, AssetError>>;
-  readonly openPreview: OpenPreviewMutation<PreviewError>;
-}): Promise<
+};
+
+export async function openFileInPreview<AssetError, PreviewError>(
+  input: FileAssetUrlInput<AssetError> & {
+    readonly openPreview: OpenPreviewMutation<PreviewError>;
+  },
+): Promise<
   AtomCommandResult<
     void,
     AssetError | PreviewError | BrowserPreviewUnavailableError | BrowserSettingsReadError
@@ -142,6 +147,18 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
     );
   }
   const hostRef = rightPanelHostRef(input.threadRef);
+  const assetUrl = await createFileAssetUrl(input);
+  if (assetUrl._tag === "Failure") return AsyncResult.failure(assetUrl.cause);
+  return openUrlInPreview({
+    threadRef: hostRef,
+    url: assetUrl.value,
+    openPreview: input.openPreview,
+  });
+}
+
+export async function createFileAssetUrl<AssetError>(
+  input: FileAssetUrlInput<AssetError>,
+): Promise<AtomCommandResult<string, AssetError>> {
   const insideWorkspace =
     mediaFileReference(input.filePath, input.workspaceRoot).relativePath !== undefined;
   const assetResult = await input.createAssetUrl({
@@ -163,9 +180,5 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
       Cause.die(new Error("The environment returned an invalid asset URL.")),
     );
   }
-  return openUrlInPreview({
-    threadRef: hostRef,
-    url: assetUrl,
-    openPreview: input.openPreview,
-  });
+  return AsyncResult.success(assetUrl);
 }

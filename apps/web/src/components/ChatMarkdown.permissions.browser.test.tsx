@@ -1,4 +1,5 @@
 import {
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   EnvironmentId,
   ProjectId,
@@ -16,6 +17,8 @@ import { useRightPanelStore } from "../rightPanelStore";
 
 const state = vi.hoisted(() => ({
   allowed: true,
+  canReadFiles: true,
+  createAssetUrl: vi.fn(),
   listeners: new Set<() => void>(),
   openEditor: vi.fn(),
   link: vi.fn(),
@@ -29,10 +32,14 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as ThreadPullRequestLink[],
 }));
 
-vi.mock(import("../state/use-atom-query-runner"), async (original) => ({
-  ...(await original()),
-  useAtomQueryRunner: (() => state.search) as never,
-}));
+vi.mock(import("../state/use-atom-query-runner"), async (original) => {
+  const { assetEnvironment } = await import("../state/assets");
+  return {
+    ...(await original()),
+    useAtomQueryRunner: ((query: unknown) =>
+      query === assetEnvironment.createUrl ? state.createAssetUrl : state.search) as never,
+  };
+});
 vi.mock(import("../state/use-atom-command"), async (original) => {
   const { threadEnvironment } = await import("../state/threads");
   return {
@@ -49,10 +56,13 @@ vi.mock(import("../state/session"), async (original) => {
   const { useSyncExternalStore } = await import("react");
   const readEnvironmentScope = (id: EnvironmentId | null, scope: AuthEnvironmentScope) =>
     id !== null &&
-    (scope !== AuthOrchestrationOperateScope || id !== threadRef.environmentId || state.allowed);
+    (scope !== AuthOrchestrationOperateScope || id !== threadRef.environmentId || state.allowed) &&
+    (scope !== AuthFilesystemReadScope || id !== threadRef.environmentId || state.canReadFiles);
   return {
     ...(await original()),
     readEnvironmentScope,
+    readPreparedConnection: ((id: EnvironmentId) =>
+      id === threadRef.environmentId ? { httpBaseUrl: "https://remote.example/" } : null) as never,
     useEnvironmentScope: (id: EnvironmentId | null, scope: AuthEnvironmentScope) =>
       useSyncExternalStore(
         (listener) => {
@@ -169,6 +179,15 @@ const serverConfig = {
 function setup() {
   using stack = new DisposableStack();
   state.allowed = true;
+  state.canReadFiles = true;
+  state.createAssetUrl
+    .mockReset()
+    .mockResolvedValue(
+      AsyncResult.success({
+        relativeUrl: "/api/assets/token.sig/report.html",
+        expiresAt: Date.now() + 60_000,
+      }),
+    );
   state.listeners.clear();
   state.pullRequests = [];
   state.openEditor.mockReset().mockResolvedValue(AsyncResult.success(undefined));
@@ -316,4 +335,82 @@ it("opens a remote environment's localhost link in the system browser through a 
     expect(state.openExternal).toHaveBeenCalledWith("http://localhost:45000/docs?x=1#top"),
   );
   expect(state.openExternal).not.toHaveBeenCalledWith("http://localhost:3000/docs?x=1#top");
+});
+
+it.each(["report.html", "report.HTM"])("opens %s in the system browser from chat", async (path) => {
+  using _setup = setup();
+  await using screen = await renderMarkdown(`[Report](docs/${path})`);
+
+  await act(async () => screen.anchor().click());
+  expect(state.openFile).toHaveBeenCalledWith(threadRef, `docs/${path}`, undefined);
+  expect(state.createAssetUrl).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.anchor(), { modifiers: ["ControlOrMeta"] });
+  expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(
+    "https://remote.example/api/assets/token.sig/report.html",
+  );
+  expect(state.openEditor).not.toHaveBeenCalled();
+  expect(state.createAssetUrl).toHaveBeenCalledExactlyOnceWith({
+    environmentId: threadRef.environmentId,
+    input: {
+      resource: {
+        _tag: "workspace-file",
+        threadId: threadRef.threadId,
+        path: `/work/docs/${path}`,
+      },
+    },
+  });
+
+  state.choose.mockResolvedValue("open-in-system-browser");
+  await screen.openContextMenu();
+  expect(offeredActions()).toEqual(expect.arrayContaining(["open", "open-in-system-browser"]));
+  expect(state.openExternal).toHaveBeenCalledTimes(2);
+});
+
+it("opens a bare HTML filename using its workspace match", async () => {
+  using _setup = setup();
+  state.search.mockResolvedValue(
+    AsyncResult.success({ entries: [{ kind: "file", path: "reports/report.html" }] }),
+  );
+  state.choose.mockResolvedValue("open-in-system-browser");
+  await using screen = await renderMarkdown("[Report](report.html)");
+
+  await screen.openContextMenu();
+
+  expect(state.createAssetUrl).toHaveBeenCalledExactlyOnceWith({
+    environmentId: threadRef.environmentId,
+    input: {
+      resource: {
+        _tag: "workspace-file",
+        threadId: threadRef.threadId,
+        path: "/work/reports/report.html",
+      },
+    },
+  });
+  expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(
+    "https://remote.example/api/assets/token.sig/report.html",
+  );
+});
+
+it("rechecks filesystem access after the HTML file menu returns", async () => {
+  using _setup = setup();
+  const selection = Promise.withResolvers<string>();
+  state.choose.mockReturnValueOnce(selection.promise);
+  await using screen = await renderMarkdown("[Report](docs/report.html)");
+
+  await screen.openContextMenu();
+  expect(offeredActions()).toContain("open-in-system-browser");
+  await act(async () => {
+    state.canReadFiles = false;
+    for (const listener of state.listeners) listener();
+    selection.resolve("open-in-system-browser");
+  });
+  expect(state.createAssetUrl).not.toHaveBeenCalled();
+  expect(state.openExternal).not.toHaveBeenCalled();
+
+  await screen.openContextMenu();
+  expect(offeredActions()).not.toContain("open-in-system-browser");
+  await userEvent.click(screen.anchor(), { modifiers: ["ControlOrMeta"] });
+  expect(state.createAssetUrl).not.toHaveBeenCalled();
+  expect(state.openExternal).not.toHaveBeenCalled();
 });

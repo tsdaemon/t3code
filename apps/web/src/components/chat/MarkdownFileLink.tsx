@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { ContextMenuSource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { memo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { FolderIcon } from "lucide-react";
 
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
@@ -57,6 +57,7 @@ interface MarkdownFileLinkProps {
   resolveCopyPaths: () => Promise<ReturnType<typeof markdownFileCopyPaths>>;
   openInEditorMenuLabel: string;
   onOpenInBrowser?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
+  onOpenInSystemBrowser?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   onOpenMedia?: (() => void) | undefined;
   onReveal?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   revealLabel?: string | undefined;
@@ -86,6 +87,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   resolveOpenInDiff,
   openInEditorMenuLabel,
   onOpenInBrowser,
+  onOpenInSystemBrowser,
   onOpenMedia,
   onReveal,
   revealLabel,
@@ -148,13 +150,13 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     handleOpenInEditor();
   };
 
-  const handleOpenInBrowser = () => {
-    if (!onOpenInBrowser) {
+  const handleOpenInBrowser = (open: MarkdownFileLinkProps["onOpenInBrowser"]) => {
+    if (!open) {
       return;
     }
     void (async () => {
       try {
-        const result = await onOpenInBrowser();
+        const result = await open();
         if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
           return;
         }
@@ -257,6 +259,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     });
   };
 
+  const openInSystemBrowser = isDirectory ? undefined : onOpenInSystemBrowser;
+
   const showFileContextMenu = async (
     position: { x: number; y: number },
     source: ContextMenuSource,
@@ -274,6 +278,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
+            : []),
+          ...(openInSystemBrowser
+            ? ([{ id: "open-in-system-browser", label: m(msg("Open in system browser")) }] as const)
             : []),
           ...(onReveal && revealLabel ? ([{ id: "reveal", label: revealLabel }] as const) : []),
           ...(onDownload && !isDirectory
@@ -300,7 +307,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         return;
       }
       if (clicked === "open-in-browser") {
-        handleOpenInBrowser();
+        handleOpenInBrowser(onOpenInBrowser);
+        return;
+      }
+      if (clicked === "open-in-system-browser") {
+        handleOpenInBrowser(openInSystemBrowser);
         return;
       }
       if (clicked === "reveal") {
@@ -359,15 +370,23 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const handlePrimaryClick = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    if (onOpen && shouldOpenMarkdownFileLinkInEditor(event)) {
-      handleOpenInEditor();
+    if ((openInSystemBrowser || onOpen) && shouldOpenMarkdownFileLinkInEditor(event)) {
+      if (openInSystemBrowser) handleOpenInBrowser(openInSystemBrowser);
+      else handleOpenInEditor();
       return;
     }
     if (useBrowserPrimaryAction) {
-      handleOpenInBrowser();
+      handleOpenInBrowser(onOpenInBrowser);
       return;
     }
     handleOpenInFilePreview();
+  };
+  const handleOptionsClick = (event: ReactMouseEvent<HTMLElement>) => {
+    if (openInSystemBrowser && shouldOpenMarkdownFileLinkInEditor(event)) {
+      handlePrimaryClick(event);
+      return;
+    }
+    handleContextMenu(event);
   };
   const preventMiddleClick = (event: ReactMouseEvent<HTMLElement>) => {
     // Middle-clicking an <a> skips onClick and would open href as a broken app route.
@@ -417,7 +436,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       className={cn(MARKDOWN_FILE_LINK_CLASS_NAME, "select-text")}
       data-markdown-copy={copyMarkdown}
       data-spoken-file={spoken ? "" : undefined}
-      onClick={handleContextMenu}
+      onClick={handleOptionsClick}
       onContextMenu={handleContextMenu}
       onKeyDown={openContextMenuFromKeyboard}
     >
@@ -443,7 +462,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         className="select-text"
         aria-haspopup={hasPrimaryAction ? undefined : "menu"}
         data-markdown-copy={copyMarkdown}
-        onClick={hasPrimaryAction ? handlePrimaryClick : handleContextMenu}
+        onClick={hasPrimaryAction ? handlePrimaryClick : handleOptionsClick}
         onAuxClick={preventMiddleClick}
         onContextMenu={handleContextMenu}
         onKeyDown={openContextMenuFromKeyboard}
@@ -485,6 +504,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.resolveOpenInDiff === next.resolveOpenInDiff &&
     previous.openInEditorMenuLabel === next.openInEditorMenuLabel &&
     previous.onOpenInBrowser === next.onOpenInBrowser &&
+    previous.onOpenInSystemBrowser === next.onOpenInSystemBrowser &&
     previous.onOpenMedia === next.onOpenMedia &&
     previous.onReveal === next.onReveal &&
     previous.resolveCopyPaths === next.resolveCopyPaths &&

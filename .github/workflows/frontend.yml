@@ -1,0 +1,140 @@
+name: Desktop frontend
+
+on:
+  push:
+    branches: [frontend]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      update:
+        type: boolean
+        description: Follow the latest stable release
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-frontend
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # The releases API only returns drafts to users with push access. No checkout here.
+    permissions:
+      contents: write
+    if: github.repository == 'tsdaemon/t3code' && github.ref == 'refs/heads/frontend'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.select.outputs.tag }}
+    steps:
+      - name: Choose a stable desktop version
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE: ${{ github.event_name == 'schedule' || inputs.update }}
+        run: |
+          set -euo pipefail
+          base=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/frontend/base?ref=$GITHUB_SHA" \
+            --jq '.content' | base64 -d | cut -d' ' -f1)
+          tag=$base
+          if [[ $UPDATE == true ]]; then
+            tag=$(gh api repos/pingdotgg/t3code/releases/latest \
+              --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          fi
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ $tag == "$base" && $UPDATE == true ]]; then
+            built=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" | \
+              jq --arg sha "$GITHUB_SHA" --arg name "frontend-$tag.zip" \
+              'any(.[]; .draft and .target_commitish == $sha and
+                any(.assets[]; .name == $name and .state == "uploaded" and .digest != null))')
+            if [[ $built == true ]]; then
+              echo "Already built $tag." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      T3CODE_DESKTOP_UPDATE_REPOSITORY: pingdotgg/t3code
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Reapply the fork to the stable tag
+        id: source
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/pingdotgg/t3code.git
+          git config remote.upstream.promisor true
+          git config remote.upstream.partialclonefilter blob:none
+          read -r base _ < .github/frontend/base
+          [[ $base =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --no-tags --depth=1 --filter=blob:none upstream tag "$base"
+          if [[ $TAG != "$base" ]]; then
+            git fetch --no-tags --depth=1 --filter=blob:none upstream tag "$TAG"
+          fi
+          candidate=$(bash .github/frontend/prepare.sh "$TAG")
+          echo "commit=$candidate" >> "$GITHUB_OUTPUT"
+          # Check the UI diff alone against the release commit, including its original manifests.
+          cp .github/frontend/build.sh "$RUNNER_TEMP/build.sh"
+          git switch --detach "refs/tags/$TAG"
+          git restore --source="$candidate" --worktree --staged -- apps/web
+          git diff --cached --check
+          git diff --cached --stat
+          echo "APP_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Check and build in an isolated container
+        run: |
+          set -euo pipefail
+          node=$(jq -r '.engines.node' package.json)
+          [[ $node =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          image="node:$node-bookworm"
+          docker pull "$image"
+          # No credentials, Docker socket, writable checkout or runner command files
+          # enter the build. Only the opaque ZIP comes back over stdout.
+          end=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$end"
+          docker run --rm --init --security-opt=no-new-privileges \
+            --volume "$GITHUB_WORKSPACE:/source:ro" --volume "$RUNNER_TEMP/build.sh:/build.sh:ro" \
+            --env CI=true --env TAG --env APP_VERSION --env T3CODE_DESKTOP_UPDATE_REPOSITORY \
+            "$image" bash /build.sh > "$RUNNER_TEMP/frontend-$TAG.zip"
+          echo "::$end::"
+          test -s "$RUNNER_TEMP/frontend-$TAG.zip"
+
+      - name: Advance the fork and save the personal build as a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          repo="https://github.com/$GITHUB_REPOSITORY.git"
+          [[ $(git ls-remote "$repo" refs/heads/frontend | cut -f1) == "$GITHUB_SHA" ]]
+          if [[ $CANDIDATE != "$GITHUB_SHA" ]]; then
+            git -c credential.helper='!gh auth git-credential' push "$repo" "$CANDIDATE:refs/heads/frontend"
+          fi
+          archive="$RUNNER_TEMP/frontend-$TAG.zip"
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          gh release create "frontend-$TAG-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$archive" \
+            --repo "$GITHUB_REPOSITORY" --draft --target "$CANDIDATE" \
+            --title "Personal frontend for $TAG" \
+            --notes "Unofficial personal build. Desktop $TAG. Source $CANDIDATE. SHA-256 $digest."
+          echo "Verified **$TAG** at \`$CANDIDATE\`. SHA-256 \`$digest\`." >> "$GITHUB_STEP_SUMMARY"

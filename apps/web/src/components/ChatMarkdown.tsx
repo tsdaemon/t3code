@@ -210,6 +210,7 @@ import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import {
   isBrowserPreviewFile,
+  createFileAssetUrl,
   openFileInPreview,
   openUrlInPreview,
   BrowserPreviewUnavailableError,
@@ -828,6 +829,7 @@ function useChatMarkdownState(
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
+  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
   const remoteOpen = useRemoteOpenResolution(environmentId);
   const downloadFile = useFileDownload(environmentId);
@@ -1086,6 +1088,34 @@ function useChatMarkdownState(
       createAssetUrl,
       openPreview,
     });
+  };
+  const openMarkdownFileInSystemBrowser = async (
+    resolveHostPath: () => ReturnType<typeof resolveMarkdownFileHostPath>,
+  ) => {
+    const api = readLocalApi();
+    const connection = threadRef ? readPreparedConnection(threadRef.environmentId) : null;
+    if (!threadRef || !api || !connection) {
+      throw new BrowserPreviewUnavailableError({ message: gt`Environment is not connected.` });
+    }
+    if (!readEnvironmentScope(threadRef.environmentId, AuthFilesystemReadScope)) {
+      return AsyncResult.success(undefined);
+    }
+    const { absolutePath } = await resolveHostPath();
+    if (!readEnvironmentScope(threadRef.environmentId, AuthFilesystemReadScope)) {
+      return AsyncResult.success(undefined);
+    }
+    const assetUrl = await createFileAssetUrl({
+      threadRef,
+      filePath: absolutePath,
+      workspaceRoot: cwd,
+      httpBaseUrl: connection.httpBaseUrl,
+      createAssetUrl,
+    });
+    if (assetUrl._tag === "Failure") return AsyncResult.failure(assetUrl.cause);
+    if (readEnvironmentScope(threadRef.environmentId, AuthFilesystemReadScope)) {
+      await api.shell.openExternal(assetUrl.value);
+    }
+    return AsyncResult.success(undefined);
   };
   const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {
     const workspaceRelativePath = fileLinkMeta.workspaceLookupPath;
@@ -1356,6 +1386,11 @@ function useChatMarkdownState(
                   cwd,
                   resolveHostPath().then(({ absolutePath }) => absolutePath),
                 )
+            : undefined
+        }
+        onOpenInSystemBrowser={
+          threadRef && canReadFiles && /\.html?$/i.test(fileLinkMeta.filePath)
+            ? () => openMarkdownFileInSystemBrowser(resolveHostPath)
             : undefined
         }
         onOpenInBrowser={
