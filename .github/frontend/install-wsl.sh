@@ -39,12 +39,15 @@ write_launcher() {
     return 0
   fi
   {
-    printf '%s\r\n' '@echo off' 'setlocal'
+    printf '%s\r\n' '@echo off' 'setlocal' 'call :update' \
+      'if errorlevel 1 (' '  echo Update failed. Retrying once...' '  call :update' ')' \
+      'if /I "%~1"=="--update-only" exit /b %ERRORLEVEL%' \
+      'if errorlevel 1 (' '  echo Update failed. You can still use the official shortcut.' \
+      '  pause' '  exit /b 1' ')' 'start "" "%LOCALAPPDATA%\Programs\t3code\T3 Code (Beta).exe"' \
+      'exit /b' ':update'
     printf '"%%SystemRoot%%\System32\wsl.exe" --distribution %s --user %s --exec bash "%s"\r\n' \
       "$distro" "$account" "$installer"
-    printf '%s\r\n' 'if /I "%~1"=="--update-only" exit /b %ERRORLEVEL%' \
-      'if errorlevel 1 (' '  echo Update failed. You can still use the official shortcut.' \
-      '  pause' '  exit /b 1' ')' 'start "" "%LOCALAPPDATA%\Programs\t3code\T3 Code (Beta).exe"'
+    printf '%s\r\n' 'exit /b %ERRORLEVEL%'
   } > "$root/Start.new"
   if cmp -s "$root/Start.new" "$root/Start.cmd"; then
     rm "$root/Start.new"
