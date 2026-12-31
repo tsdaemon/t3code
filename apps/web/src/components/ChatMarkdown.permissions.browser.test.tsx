@@ -180,14 +180,12 @@ function setup() {
   using stack = new DisposableStack();
   state.allowed = true;
   state.canReadFiles = true;
-  state.createAssetUrl
-    .mockReset()
-    .mockResolvedValue(
-      AsyncResult.success({
-        relativeUrl: "/api/assets/token.sig/report.html",
-        expiresAt: Date.now() + 60_000,
-      }),
-    );
+  state.createAssetUrl.mockReset().mockResolvedValue(
+    AsyncResult.success({
+      relativeUrl: "/api/assets/token.sig/report.html",
+      expiresAt: Date.now() + 60_000,
+    }),
+  );
   state.listeners.clear();
   state.pullRequests = [];
   state.openEditor.mockReset().mockResolvedValue(AsyncResult.success(undefined));

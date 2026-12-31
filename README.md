@@ -16,8 +16,13 @@ the editor command, and the integrated browser remain available.
 2. Save drafts. Press **Alt** in the desktop app, select **View → Use Custom Frontend…**
    and choose the folder printed by the installer. Choose **Trust and Use** only
    after reviewing the code. A custom frontend has access to chats and connected machines.
-3. Run the installer again when the desktop app updates. The app remembers the
-   folder. **View → Restore Bundled Frontend** switches back at any time.
+3. Use `%LOCALAPPDATA%\PersonalFrontend\Start.cmd` to check for a matching build
+   before starting the desktop app. This optional launcher uses the WSL checkout
+   and GitHub CLI. You can pin a shortcut or run the installer manually after each
+   desktop update. Run the installer with `--force` to repair an incomplete copy.
+
+The app remembers the folder. **View → Restore Bundled Frontend** switches
+back at any time. Existing app shortcuts and desktop updates stay unchanged.
 
 ## Stable updates
 

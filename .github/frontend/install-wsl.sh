@@ -24,6 +24,33 @@ mkdir -p "$root"
 exec 9>"$root/install.lock"
 flock -n 9 || { echo "Another update is in progress." >&2; exit 1; }
 
+# A separate launcher leaves the default shortcuts and the running desktop alone.
+write_launcher() {
+  local installer distro account
+  installer=$(realpath "${BASH_SOURCE[0]}")
+  distro=$(wslpath -w "$installer" | cut -d'\' -f4)
+  account=$(id -un)
+  # Embed only simple, quoted arguments in the generated Windows batch file.
+  if [[ ! $distro =~ ^[a-zA-Z0-9._-]+$ || ! $account =~ ^[a-zA-Z0-9._-]+$ ||
+        ! $installer =~ ^/[a-zA-Z0-9/._\ -]+$ ]]; then
+    echo "Cannot generate a launcher for this checkout. Run the installer manually." >&2
+    return 0
+  fi
+  {
+    printf '%s\r\n' '@echo off' 'setlocal'
+    printf '"%%SystemRoot%%\System32\wsl.exe" --distribution "%s" --user "%s" --exec bash "%s"\r\n' \
+      "$distro" "$account" "$installer"
+    printf '%s\r\n' 'if /I "%~1"=="--update-only" exit /b %ERRORLEVEL%' \
+      'if errorlevel 1 (' '  echo Update failed. You can still use the official shortcut.' \
+      '  pause' '  exit /b 1' ')' 'start "" "%LOCALAPPDATA%\Programs\t3code\T3 Code (Beta).exe"'
+  } > "$root/Start.new"
+  if cmp -s "$root/Start.new" "$root/Start.cmd"; then
+    rm "$root/Start.new"
+  else
+    mv "$root/Start.new" "$root/Start.cmd"
+  fi
+}
+
 # A draft is visible to the maintainer. Pick only completed assets for this desktop.
 name="frontend-$tag.zip"
 asset=$(gh api --paginate "repos/$repo/releases?per_page=100" |
@@ -38,6 +65,7 @@ fi
 read -r id digest <<< "$asset"
 [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[a-f0-9]{64}$ ]]
 if [[ ${1:-} != --force && -s "$dest/index.html" && $(cat "$root/installed" 2>/dev/null) == "$tag $digest" ]]; then
+  write_launcher
   echo "Already installed $tag in $(wslpath -w "$dest")"
   exit 0
 fi
@@ -60,4 +88,5 @@ cp "$tmp/index.html" "$root/index.new"
 }
 mv -f "$root/index.new" "$dest/index.html"
 printf '%s %s\n' "$tag" "$digest" > "$root/installed"
+write_launcher
 echo "Installed $tag in $(wslpath -w "$dest")"
