@@ -1,14 +1,12 @@
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
   type AuthEnvironmentScope,
-  type EditorId,
-  type ThreadPullRequestLink,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EditorId } from "@t3tools/contracts/editor";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -333,6 +331,23 @@ it("opens a remote environment's localhost link in the system browser through a 
     expect(state.openExternal).toHaveBeenCalledWith("http://localhost:45000/docs?x=1#top"),
   );
   expect(state.openExternal).not.toHaveBeenCalledWith("http://localhost:3000/docs?x=1#top");
+});
+
+it("opens an IPv6 loopback link in the system browser through a forward", async () => {
+  using _setup = setup();
+  await using screen = await renderMarkdown("[Preview](http://[::1]:5173/docs?x=1#top)");
+  expect(screen.anchor().getAttribute("href")).toBe("http://[::1]:5173/docs?x=1#top");
+  const stopNavigation = (event: Event) => event.preventDefault();
+  window.addEventListener("click", stopNavigation);
+  try {
+    await userEvent.click(screen.anchor(), { modifiers: ["ControlOrMeta"] });
+  } finally {
+    window.removeEventListener("click", stopNavigation);
+  }
+  await vi.waitFor(() =>
+    expect(state.openExternal).toHaveBeenCalledWith("http://localhost:45000/docs?x=1#top"),
+  );
+  expect(state.openExternal).not.toHaveBeenCalledWith("http://[::1]:5173/docs?x=1#top");
 });
 
 it.each(["report.html", "report.HTM"])("opens %s in the system browser from chat", async (path) => {
